@@ -638,11 +638,15 @@ const HERO_DIR_IMG = { up: 'heroUp', right: 'heroRight', down: 'hero', left: 'he
 /* ------------------------------------------------------------------ */
 /* 元素系统：怪物元素属性 / 附着 / 元素反应                             */
 /*  - 与元素怪战斗后，玩家被附着该元素（强附着 2 层）                     */
-/*  - 元素反应伤害结算在玩家身上（按玩家当前生命的百分比）：              */
-/*      · 默认（含感电、超载、绽放等）：玩家失去 5% 当前生命并清除附着     */
-/*      · 蒸发（火附着遭水）/ 融化等（冰附着时触发任何反应）：10%          */
-/*      · 冻结（水+冰）：玩家首回合无法攻击（怪物先手一次），不扣血        */
-/*      · 结晶（岩与已有附着，除草）：只消耗一半附着，不扣血               */
+/*  - 元素反应：                                                        */
+/*      · 感电（水+雷）：玩家受 300 固定伤害，清除附着                     */
+/*      · 超载（火+雷）：玩家与怪物各受 500 固定伤害（合计 +1000），清除附着 */
+/*      · 扩散（风与已有附着，除草）：玩家受 200 固定伤害，只消耗一半附着  */
+/*      · 结晶（岩与已有附着，除草）：不扣血，只消耗一半附着               */
+/*      · 冻结（水+冰）：不扣血；强附着前 2 回合无法攻击，弱附着 1 回合    */
+/*      · 蒸发/融化（火附着遭水 / 冰附着遭火）：12%，清除附着             */
+/*      · 蒸发/融化（水附着遭火 / 火附着遭冰）：5%，残留弱附着            */
+/*      · 默认（超导/燃烧/原激化/紊乱/绽放等）：玩家失去 5% 当前生命，清除附着 */
 /*  - 风 / 岩不能给玩家初始附着；只消耗已有附着的一半（2 层 → 弱附着 1 层） */
 /*    但风 / 岩与草不反应，草附着原样保留                                 */
 /* ------------------------------------------------------------------ */
@@ -677,32 +681,57 @@ function reactionNameOf(a, b) {
   return REACT_ATK[a + '+' + b] || '元素反应';
 }
 // 根据玩家当前附着的元素(attach)与攻击方元素(atkEl)，计算是否触发元素反应
-// 反应伤害按玩家当前生命的百分比结算：默认 5%；蒸发（火附着遭水）/ 冰附着时触发任意反应 10%；冻结不扣血
+// 规则：
+//   · 感电（水+雷）：玩家受 300 固定伤害，清除附着
+//   · 超载（火+雷）：玩家与怪物各受 500 固定伤害（合计增加 1000 战损），清除附着
+//   · 扩散（风与已有附着，除草）：玩家受 200 固定伤害，只消耗一半附着（强→弱→清除）
+//   · 结晶（岩与已有附着，除草）：不扣血，只消耗一半附着
+//   · 冻结（水+冰）：不扣血；强附着 → 玩家前 2 回合无法攻击（怪物多出手 2 次），弱附着 → 多出手 1 次；清除附着
+//   · 蒸发 / 融化（强，12%）：火附着遭水（蒸发）/ 冰附着遭火（融化）→ 失去当前生命 12%，清除附着
+//   · 蒸发 / 融化（弱，5%）：水附着遭火（蒸发）/ 火附着遭冰（融化）→ 失去当前生命 5%，残留弱附着
+//   · 默认（5%）：超导、燃烧、原激化、紊乱、绽放等 → 失去当前生命 5%，清除附着
+//   · 风 / 岩与草：不反应，草附着原样保留
 function reactionOf(attach, atkEl) {
   if (!attach || !attach.el || !atkEl || atkEl === 'phys') return null;
-  const a = attach.el;
-  if (atkEl === 'wind' || atkEl === 'rock') {
-    if ((attach.layers || 0) <= 0) return null;
-    if (a === 'grass') return null; // 风草 / 岩草不反应：草附着保留
-    const name = reactionNameOf(a, atkEl);
-    if (name === '结晶') return { name: name, kind: 'none', pct: 0, consume: 'half', freeze: false, attachEl: a, atkEl: atkEl }; // 结晶不扣血
-    const pct = a === 'ice' ? 0.10 : 0.05;
-    return { name: name, kind: 'dmg', pct: pct, consume: 'half', freeze: false, attachEl: a, atkEl: atkEl };
+  const a = attach.el, layers = attach.layers || 0;
+  if (atkEl === 'wind') {
+    if (layers <= 0 || a === 'grass') return null; // 风草不反应：草附着原样保留
+    return { name: '扩散', kind: 'flat', flat: 0, selfFlat: 200, pct: 0, consume: 'half', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
+  }
+  if (atkEl === 'rock') {
+    if (layers <= 0 || a === 'grass') return null; // 岩草不反应：草附着原样保留
+    return { name: '结晶', kind: 'none', flat: 0, selfFlat: 0, pct: 0, consume: 'half', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
   }
   if (atkEl === a) return null;
   if ((a === 'water' && atkEl === 'ice') || (a === 'ice' && atkEl === 'water')) {
-    return { name: '冻结', kind: 'freeze', pct: 0, consume: 'all', freeze: true, attachEl: a, atkEl: atkEl };
+    return { name: '冻结', kind: 'freeze', flat: 0, selfFlat: 0, pct: 0, consume: 'all', freeze: true, freezeTurns: layers > 1 ? 2 : 1, attachEl: a, atkEl: atkEl };
   }
-  let pct = 0.05, name = reactionNameOf(a, atkEl);
-  if (a === 'fire' && atkEl === 'water') { pct = 0.10; name = '蒸发'; }
-  else if (a === 'ice') { pct = 0.10; name = reactionNameOf(a, atkEl); }
-  return { name: name, kind: 'dmg', pct: pct, consume: 'all', freeze: false, attachEl: a, atkEl: atkEl };
+  if ((a === 'fire' && atkEl === 'water') || (a === 'ice' && atkEl === 'fire')) {
+    return { name: a === 'fire' ? '蒸发' : '融化', kind: 'pct', flat: 0, selfFlat: 0, pct: 0.12, consume: 'all', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
+  }
+  if ((a === 'water' && atkEl === 'fire') || (a === 'fire' && atkEl === 'ice')) {
+    return { name: a === 'water' ? '蒸发' : '融化', kind: 'pct', flat: 0, selfFlat: 0, pct: 0.05, consume: 'weak', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
+  }
+  if ((a === 'water' && atkEl === 'electro') || (a === 'electro' && atkEl === 'water')) {
+    return { name: '感电', kind: 'flat', flat: 0, selfFlat: 300, pct: 0, consume: 'all', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
+  }
+  if ((a === 'fire' && atkEl === 'electro') || (a === 'electro' && atkEl === 'fire')) {
+    return { name: '超载', kind: 'flat', flat: 500, selfFlat: 500, pct: 0, consume: 'all', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
+  }
+  // 默认反应：超导、燃烧、原激化、紊乱、绽放等 → 失去当前生命 5%，清除附着
+  return { name: reactionNameOf(a, atkEl), kind: 'pct', flat: 0, selfFlat: 0, pct: 0.05, consume: 'all', freeze: false, freezeTurns: 0, attachEl: a, atkEl: atkEl };
 }
 function reactOutcomeText(r) {
   if (!r) return '';
-  if (r.kind === 'freeze') return '你首回合无法攻击';
-  if (r.kind === 'dmg') return '生命 −' + Math.round((r.pct || 0) * 100) + '%';
-  return '';
+  if (r.kind === 'freeze') return (r.freezeTurns || 1) > 1 ? '你前 2 回合无法攻击' : '你首回合无法攻击';
+  if (r.kind === 'pct') return '生命 −' + Math.round((r.pct || 0) * 100) + '%';
+  if (r.kind === 'flat') {
+    if (r.selfFlat && r.flat) return '固定伤害 −' + r.selfFlat + '（敌我同伤）';
+    if (r.selfFlat) return '固定伤害 −' + r.selfFlat;
+    if (r.flat) return '额外造成 ' + r.flat + ' 点固定伤害';
+    return '';
+  }
+  return '不扣血';
 }
 function attachElOf() { return (P && P.attach && P.attach.el) ? P.attach : null; }
 function attachPlainText() {
@@ -743,18 +772,22 @@ function applyElementAfterFight(tid) {
     return { react: null, el: el, msg: ' · 「' + elemInfo(el).label + '」附着已刷新' };
   } else {
     react = reactionOf(cur, el);
-    P.attach = null;
+    if (react && react.consume === 'weak') P.attach = { el: cur.el, layers: 1 }; // 弱蒸发 / 弱融化：残留弱附着
+    else P.attach = null;
   }
   if (!react) return { react: null, el: el, msg: '' };
-  if (react.kind === 'freeze') msg = ' · 元素反应【冻结】：你首回合无法攻击';
-  else msg = ' · 元素反应【' + react.name + '】' + (reactOutcomeText(react) ? '：' + reactOutcomeText(react) : '') + ' · 清除附着';
+  const tail = react.consume === 'weak' ? ' · 残留弱附着' : (react.kind === 'freeze' ? ' · 不扣血 · 清除附着' : ' · 清除附着');
+  msg = ' · 元素反应【' + react.name + '】' + (reactOutcomeText(react) ? '：' + reactOutcomeText(react) : '') + tail;
   return { react: react, el: el, msg: msg };
 }
 // 双子近卫（1v2）：以达妮卡（雷）为主结算附着；风（薇斯纳）只消耗一半
 function applyDuoElementAfterFight() {
   const cur = attachElOf();
   const rB = reactionOf(cur, 'electro');
-  if (rB) { P.attach = null; return { react: rB, el: 'electro', msg: ' · 元素反应【' + rB.name + '】' + (reactOutcomeText(rB) ? '：' + reactOutcomeText(rB) : '') + ' · 清除附着' }; }
+  if (rB) {
+    if (rB.consume === 'weak') P.attach = { el: cur.el, layers: 1 }; else P.attach = null;
+    return { react: rB, el: 'electro', msg: ' · 元素反应【' + rB.name + '】' + (reactOutcomeText(rB) ? '：' + reactOutcomeText(rB) : '') + (rB.consume === 'weak' ? ' · 残留弱附着' : ' · 清除附着') };
+  }
   if (cur && cur.el === 'electro') { P.attach = { el: 'electro', layers: 2 }; return { react: null, el: 'electro', msg: ' · 「雷元素」附着已刷新' }; }
   if (!cur) { P.attach = { el: 'electro', layers: 2 }; return { react: null, el: 'electro', msg: ' · 附着「雷元素」' }; }
   return { react: null, el: 'electro', msg: '' };
@@ -780,8 +813,8 @@ function elemForecastHTML(tid, e) {
     else line = '元素反应【' + react.name + '】' + (reactOutcomeText(react) ? '：' + reactOutcomeText(react) : '') + ' · 附着减半' + (cur.layers > 1 ? '→ 弱附着' : '→ 清除');
   } else if (!cur) line = '击败后为自身附着「' + info.label + '」';
   else if (cur.el === el) line = '同元素：刷新「' + info.label + '」附着';
-  else if (react && react.kind === 'freeze') line = '元素反应【冻结】：你首回合无法攻击 · 不扣血 · 清除附着';
-  else if (react) line = '元素反应【' + react.name + '】' + (reactOutcomeText(react) ? '：' + reactOutcomeText(react) : '') + ' · 清除附着';
+  else if (react && react.kind === 'freeze') line = '元素反应【冻结】：' + reactOutcomeText(react) + ' · 不扣血 · 清除附着';
+  else if (react) line = '元素反应【' + react.name + '】' + (reactOutcomeText(react) ? '：' + reactOutcomeText(react) : '') + (react.consume === 'weak' ? ' · 残留弱附着' : ' · 清除附着');
   else line = '';
   return { el: el, line: line };
 }
@@ -948,7 +981,7 @@ const __heroFx = { floor: null, at: 0, wasActive: false };
 function heroFxReset() { __heroFx.floor = null; __heroFx.at = 0; __heroFx.wasActive = false; }
 function syncHeroFxFloor() {
   if (!P) return;
-  if (__heroFx.floor !== P.floor) { __heroFx.floor = P.floor; __heroFx.at = performance.now(); }
+  if (__heroFx.floor !== P.floor) { __heroFx.floor = P.floor; __heroFx.at = performance.now(); resetEnemyWobble(); }
 }
 function heroFxActive(at) {
   const now = (at == null ? performance.now() : at);
@@ -960,6 +993,40 @@ function heroBlinkAlpha(at) {
   const e = now - __heroFx.at;
   if (e < 0 || e >= HERO_FX_MS) return 1;
   return (e % HERO_BLINK_PERIOD) < (HERO_BLINK_PERIOD / 2) ? HERO_BLINK_DIM : 1;
+}
+
+// 怪物图标晃动（脚底锚点不动）：
+//  - 史莱姆：大小晃动（以脚底中心为锚点整体缩放，脚不动）
+//  - 其余怪物（含 BOSS）：像钟摆一样左右摆动（以脚底中心为轴小角度旋转，脚不动）
+const WOBBLE_FRAME_MS = 40;
+const SLIME_IDS = [201, 202, 203, 204, 205, 206, 215];
+const SLIME_SCALE_AMP = 0.10, SLIME_PERIOD = 1200;
+const PENDULUM_ANGLE_AMP = 0.11, PENDULUM_PERIOD = 1650;
+const __enemyWobble = new Map();
+function resetEnemyWobble() { __enemyWobble.clear(); }
+function wobbleKindOf(v) { return SLIME_IDS.indexOf(Number(v)) >= 0 ? 'slime' : 'pendulum'; }
+function enemyWobbleAt(key, now, v) {
+  const t = (now == null ? performance.now() : now);
+  let s = __enemyWobble.get(key);
+  if (!s) {
+    const kind = wobbleKindOf(v);
+    s = {
+      kind, phase: Math.random() * Math.PI * 2,
+      period: (kind === 'slime' ? SLIME_PERIOD : PENDULUM_PERIOD) * (0.85 + Math.random() * 0.3), // 每只怪物节奏略有差异
+      amp: (kind === 'slime' ? SLIME_SCALE_AMP : PENDULUM_ANGLE_AMP) * (0.8 + Math.random() * 0.2),
+      angle: 0, sx: 1, sy: 1, scale: 1, dx: 0, dy: 0, tx: 0, ty: 0, next: 0,
+    };
+    __enemyWobble.set(key, s);
+  }
+  const a = Math.sin((t / s.period) * Math.PI * 2 + s.phase);
+  if (s.kind === 'slime') { s.scale = 1 + a * s.amp; s.sx = s.scale; s.sy = s.scale; s.angle = 0; }
+  else { s.angle = a * s.amp; s.sx = 1; s.sy = 1; s.scale = 1; }
+  return s;
+}
+function enemyWobble(v, px, py) {
+  if (!P) return { kind: 'pendulum', phase: 0, period: PENDULUM_PERIOD, amp: 0, angle: 0, sx: 1, sy: 1, scale: 1, dx: 0, dy: 0, tx: 0, ty: 0, next: 0 };
+  if (__enemyWobble.size > 600) __enemyWobble.clear();
+  return enemyWobbleAt(P.floor + ':' + v + ':' + px + ':' + py, null, v);
 }
 
 function newGame() {
@@ -1182,32 +1249,41 @@ function foeFightPlan(e) {
   else if (e.counterAttack) counter += Math.floor(e.counterAttack * P.atk);
   return { M: M, heroPer: heroPer, per: per, init: init, counter: counter, extraAtk: extraAtk, extraEach: e.extraAttack || 0, sp: sp, e: e };
 }
-// 计算单个敌人的本体伤害：冻结 → 玩家首回合无法攻击，怪物多出手 1 次；连击 → 每个出手回合多打 extraAttack 次
-function foePlanCore(plan, freeze) {
-  const turns = Math.max(0, plan.M - 1 + (freeze ? 1 : 0) + plan.extraAtk);
+// 计算单个敌人的本体伤害：冻结 → 玩家前 freezeTurns 回合无法攻击（怪物多出手 freezeTurns 次，强附着 2 次 / 弱附着 1 次）；连击 → 每个出手回合多打 extraAttack 次
+function foePlanCore(plan, freezeTurns) {
+  const ft = freezeTurns || 0;
+  const turns = Math.max(0, plan.M - 1 + ft + plan.extraAtk);
   const atkTimes = turns * (1 + plan.extraEach);
   return { turns: turns, atkTimes: atkTimes, body: plan.init + atkTimes * plan.per + plan.M * plan.counter, fixed: plan.sp === 22 ? (plan.e.fixedDamage || 0) : 0 };
 }
+// 元素反应对玩家造成的伤害：百分比（当前生命）或固定伤害（感电 300 / 超载 500 / 扩散 200）
 function reactDmgOf(react) {
-  if (!react || react.kind !== 'dmg') return 0;
-  return Math.round((P.hp || 0) * (react.pct || 0));
+  if (!react) return 0;
+  if (react.kind === 'pct') return Math.round((P.hp || 0) * (react.pct || 0));
+  if (react.kind === 'flat') return react.selfFlat || 0;
+  return 0;
+}
+// 元素反应对怪物额外造成的固定伤害（超载 500）
+function reactFoeDmgOf(react) {
+  return (react && react.kind === 'flat') ? (react.flat || 0) : 0;
 }
 function calcDamage(tid) {
   const e0 = enemyBase(tid); if (!e0) return null;
   const e = enemyScaled(tid, e0);
   const plan = foeFightPlan(e);
   if (!plan) return null;
-  // 元素反应：冻结 → 玩家首回合无法攻击（怪物多出手 1 次）；
-  // 其余反应按玩家当前生命扣血（默认 5%，蒸发/融化等 10%，由 reactionOf 决定），反应对象是玩家而不是怪物
+  // 元素反应：冻结 → 玩家前 2/1 回合无法攻击（怪物多出手）；
+  // 感电/扩散 → 玩家固定伤害；超载 → 敌我各 500 固定伤害；百分比反应按玩家当前生命扣血
   const atkEl = elemOf(tid);
   const react = reactionOf(attachElOf(), atkEl);
-  const freeze = !!(react && react.kind === 'freeze');
-  const core = foePlanCore(plan, freeze);
+  const freezeTurns = (react && react.kind === 'freeze') ? (react.freezeTurns || 1) : 0;
+  const core = foePlanCore(plan, freezeTurns);
   const rDmg = reactDmgOf(react);
-  const dmg = Math.max(0, core.body - (P.mdef || 0)) + core.fixed + rDmg;
+  const fDmg = reactFoeDmgOf(react);
+  const dmg = Math.max(0, core.body - (P.mdef || 0)) + core.fixed + fDmg + rDmg;
   return {
     M: plan.M, dmg: Math.round(dmg), per: Math.round(plan.per), init: Math.round(plan.init), heroPer: Math.round(plan.heroPer),
-    elem: atkEl, react: react ? Object.assign({}, react, { dmg: rDmg }) : null,
+    elem: atkEl, react: react ? Object.assign({}, react, { dmg: rDmg, selfDmg: rDmg, foeDmg: fDmg }) : null,
     hp: e.hp, atk: e.atk, def: e.def, lifesteal: e.lifesteal || 0, pierce: e.pierce || 0, counter: plan.counter, extraAttack: e.extraAttack || 0, scaled: !!e.scaled,
   };
 }
@@ -1233,13 +1309,14 @@ function calcDuo() {
   if (!pA || !pB) return null; // 必须同时击倒两人：任一打不动 → 无法通过
   // 元素反应以达妮卡（雷）为主结算；薇斯纳（风）不额外叠加反应
   const react = reactionOf(attachElOf(), 'electro');
-  const freeze = !!(react && react.kind === 'freeze');
-  const cA = foePlanCore(pA, freeze), cB = foePlanCore(pB, freeze);
+  const freezeTurns = (react && react.kind === 'freeze') ? (react.freezeTurns || 1) : 0;
+  const cA = foePlanCore(pA, freezeTurns), cB = foePlanCore(pB, freezeTurns);
   const rDmg = reactDmgOf(react);
-  const dmg = Math.max(0, cA.body + cB.body - (P.mdef || 0)) + cA.fixed + cB.fixed + rDmg;
+  const fDmg = reactFoeDmgOf(react);
+  const dmg = Math.max(0, cA.body + cB.body - (P.mdef || 0)) + cA.fixed + cB.fixed + fDmg + rDmg;
   return {
     duo: true, M: Math.max(pA.M, pB.M), dmg: Math.round(dmg), elem: 'electro',
-    react: react ? Object.assign({}, react, { dmg: rDmg }) : null,
+    react: react ? Object.assign({}, react, { dmg: rDmg, selfDmg: rDmg, foeDmg: fDmg }) : null,
     members: [{ tid: 279, e: A, plan: pA, core: cA }, { tid: 280, e: B, plan: pB, core: cB }],
     money: (eA0.money || 0) + (eB0.money || 0), exp: (eA0.exp || 0) + (eB0.exp || 0),
   };
@@ -1376,7 +1453,7 @@ function sfxReaction(react) {
       sfxTone(ctx, t + 0.08, 2093, 1318, 0.24, 'triangle', 0.09);
       sfxTone(ctx, t + 0.02, 880, 440, 0.3, 'sine', 0.07);
     } else {
-      const hi = react.kind === 'dmg' && (react.pct || 0) >= 0.10 ? 1.18 : 1;
+      const hi = (react.kind === 'pct' && (react.pct || 0) >= 0.10) || (react.kind === 'flat' && (react.selfFlat || 0) >= 500) ? 1.18 : 1;
       sfxTone(ctx, t, 320 * hi, 760 * hi, 0.12, 'sawtooth', 0.07);
       sfxTone(ctx, t + 0.06, 620 * hi, 1240 * hi, 0.2, 'triangle', 0.11);
       sfxNoiseBurst(ctx, t, 0.26, 0.1, 'bandpass', 1400, 3400, 0.9);
@@ -1403,8 +1480,9 @@ function playElemReactionFx(react, dmg) {
     const size = 4 + (i % 3) * 1.6;
     particles += '<i class="efx-p" style="--dx:' + Math.round(Math.cos(ang) * dist) + 'px;--dy:' + Math.round(Math.sin(ang) * dist) + 'px;--pc:' + col + ';--pd:' + ((i % 5) * 26) + 'ms;width:' + size + 'px;height:' + size + 'px"></i>';
   }
-  const sub = freeze ? '你首回合无法攻击'
-    : (react.kind === 'dmg' ? ('生命 −' + Math.round((react.pct || 0) * 100) + '%' + (dmg ? '（−' + dmg + '）' : '')) : '不扣血');
+  const sub = freeze ? reactOutcomeText(react)
+    : (react.kind === 'pct' ? ('生命 −' + Math.round((react.pct || 0) * 100) + '%' + (dmg ? '（−' + dmg + '）' : ''))
+      : (react.kind === 'flat' && react.selfFlat ? ('固定伤害 −' + react.selfFlat + (react.flat ? '（敌我同伤）' : '')) : '不扣血'));
   // 冰元素冻结：叠加一圈冰晶碎片
   let shards = '';
   if (freeze) {
@@ -2272,7 +2350,7 @@ function showBook() {
   });
   openModal('<div class="modal-box"><div class="modal-title">📖 冒险之证 · ' + esc(floorTitle(f)) + ' 魔物情报</div>' +
     '<div class="modal-desc">当前：生命 ' + P.hp + ' ｜ 攻击 ' + P.atk + ' ｜ 防御 ' + P.def + ' ｜ 元素附着：' + esc(attachPlainText()) + '</div>' +
-    '<div class="modal-desc book-legend">元素反应：不同元素相遇使你失去当前生命的 5% 并清除附着（感电、超载、绽放、超导、燃烧、原激化、紊乱等）；火附着时被水攻击（蒸发），或冰附着时触发任何反应（融化等）改为失去 10%；冻结（水+冰）不扣血，但你首回合无法攻击；结晶（岩与已有附着，除草）只消耗一半附着且不扣血。风、岩无法附着，只消耗已有附着的一半（强→弱→清除），但与草不反应（草附着保留）。</div>' +
+    '<div class="modal-desc book-legend">元素反应：感电（水+雷）使你受 300 点固定伤害；超载（火+雷）使你与怪物各受 500 点固定伤害；扩散（风与已有附着，除草）使你受 200 点固定伤害，只消耗一半附着（强→弱→清除）；结晶（岩与已有附着，除草）不扣血，只消耗一半附着。其余不同元素相遇使你失去当前生命的 5% 并清除附着（超导、燃烧、原激化、紊乱、绽放等）。火附着遭水（蒸发）或冰附着遭火（融化）使你失去当前生命的 12% 并清除附着；水附着遭火（蒸发）或火附着遭冰（融化）使你失去当前生命的 5%，残留弱附着。冻结（水+冰）不扣血：强附着时你前 2 回合无法攻击，弱附着时首回合无法攻击。风、岩无法附着，但与草不反应（草附着保留）。</div>' +
     (rows || '<div class="modal-desc">本层魔物已肃清！</div>') +
     '<button class="modal-btn plain" id="book-close">关闭冒险之证</button></div>');
   $('book-close').onclick = closeModal;
@@ -3199,45 +3277,61 @@ function drawElemBadge(v, px, py) {
   }
   ctx.restore();
 }
+// BOSS 图标尺寸（比普通怪大一号，从 31 提升到 39；向上延伸 2px 以留出底部名牌空间）
+const BOSS_ICON_SIZE = 39, BOSS_ICON_TOP = -2;
 function drawBossIcon(px, py) {
-  // 冰之女皇专属立绘：去掉圆形外圈，放大头像
-  if (!drawImageContain(IMG.boss, px + 1, py + 1, 34, 34)) { ctx.fillStyle = '#0ea5e9'; ctx.fillRect(px + 1, py + 1, 34, 34); }
+  // 冰之女皇专属立绘：无圆形外圈，Boss 图标大一号；钟摆式左右摆动（脚底锚点不动）
+  const S = BOSS_ICON_SIZE, top = py + BOSS_ICON_TOP;
+  const w = enemyWobble(208, px, py);
+  const cx = px + 18, footY = top + S;
+  ctx.save();
+  ctx.translate(cx, footY); ctx.rotate(w.angle); ctx.translate(-cx, -footY);
+  if (!drawImageContain(IMG.boss, cx - S / 2, top, S, S)) { ctx.fillStyle = '#0ea5e9'; ctx.fillRect(cx - S / 2, top, S, S); }
+  ctx.restore();
   drawElemBadge(208, px, py);
 }
-// 头像绘制：去掉圆形外圈 / 光晕 / 呼吸描边，角色头像放大；首领在底部保留名牌
+// 头像绘制：去掉圆形外圈 / 光晕 / 呼吸描边；小怪头像放大、BOSS 更大一号并在底部保留紧凑名牌；
+// 史莱姆做大小晃动、其余怪物做钟摆式左右摆动（脚底锚点不动，名牌与徽标不动）
 function drawAvatarEnemy(v, px, py, imgKey, ring) {
   const boss = BOSS_IDS.indexOf(v) >= 0;
   const cx = px + 18;
   const im = IMG[imgKey];
-  const S = boss ? 31 : 34;
-  const top = boss ? py + 0.5 : py + 1;
+  const S = boss ? BOSS_ICON_SIZE : 34;
+  const top = boss ? py + BOSS_ICON_TOP : py + 1;
+  const footY = top + S; // 脚底锚点：缩放/摆动都以此为中心，脚保持不动
+  const w = enemyWobble(v, px, py);
+  ctx.save();
+  ctx.translate(cx, footY);
+  if (w.kind === 'slime') ctx.scale(w.sx, w.sy); else ctx.rotate(w.angle);
+  ctx.translate(-cx, -footY);
   if (!drawImageContain(im, cx - S / 2, top, S, S)) { ctx.fillStyle = ring; ctx.fillRect(cx - S / 2, top, S, S); }
+  ctx.restore();
   drawElemBadge(v, px, py);
   // 小怪 / 精英：只画怪物头像，不写中文
   if (!boss) return;
-  // 底部名牌（全称按词义断行）
+  // 底部名牌（全称按词义断行）：压缩高度 + 降低底板不透明度，避免遮挡 Boss 头像
   const e = (P && P.en[v]) || ENEMY_DATA[v] || { name: '？？？' };
   const lines = foeNameLines(e.name);
-  const plateW = 37, plateH = lines.length > 1 ? 16.5 : 12.5;
-  const bx = cx - plateW / 2, by = py + 35.5 - plateH;
-  ctx.fillStyle = 'rgba(8,12,22,.88)'; rrect(bx, by, plateW, plateH, 4); ctx.fill();
-  ctx.strokeStyle = hexA(ring, .85); ctx.lineWidth = 0.9; rrect(bx + 0.45, by + 0.45, plateW - 0.9, plateH - 0.9, 3.6); ctx.stroke();
+  const plateW = 36, plateH = lines.length > 1 ? 11.5 : 9;
+  const bx = cx - plateW / 2, by = py + 37.5 - plateH;
+  ctx.fillStyle = 'rgba(8,12,22,.58)'; rrect(bx, by, plateW, plateH, 3.2); ctx.fill();
+  ctx.strokeStyle = hexA(ring, .8); ctx.lineWidth = 0.8; rrect(bx + 0.4, by + 0.4, plateW - 0.8, plateH - 0.8, 3); ctx.stroke();
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const fit = (txt, base) => {
     let s = base;
     ctx.font = 'bold ' + s + 'px "Microsoft YaHei",sans-serif';
-    while (ctx.measureText(txt).width > plateW - 4 && s > 5.4) { s -= 0.4; ctx.font = 'bold ' + s + 'px "Microsoft YaHei",sans-serif'; }
+    while (ctx.measureText(txt).width > plateW - 4 && s > 4.4) { s -= 0.3; ctx.font = 'bold ' + s + 'px "Microsoft YaHei",sans-serif'; }
     return s;
   };
   const drawT = (txt, x, y) => {
-    ctx.lineJoin = 'round'; ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.92)'; ctx.strokeText(txt, x, y);
+    ctx.lineJoin = 'round'; ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(0,0,0,.92)'; ctx.strokeText(txt, x, y);
     ctx.fillStyle = '#ffffff'; ctx.fillText(txt, x, y);
   };
   if (lines.length === 1) {
-    fit(lines[0], 9.2);
+    fit(lines[0], 8.0);
     drawT(lines[0], cx, by + plateH / 2 + 0.4);
   } else {
-    const sizes = lines.map(l => fit(l, 8.2)), lh = 7.5;
+    const sizes = lines.map(l => fit(l, 7.0)), lh = 5.5;
     lines.forEach((l, i) => {
       ctx.font = 'bold ' + sizes[i] + 'px "Microsoft YaHei",sans-serif';
       drawT(l, cx, by + plateH / 2 + (i - (lines.length - 1) / 2) * lh + 0.4);
@@ -3250,7 +3344,11 @@ function drawEnemy(v, px, py) {
   const st = ESTYLE[v] || ['#64748b'];
   const e = (P && P.en[v]) || ENEMY_DATA[v] || { name: '？？？' };
   const cx = px + 18, cy = py + 18;
-  // 无头像的兜底敌人：不画外圈，只画名牌
+  // 无头像的兜底敌人：不画外圈，只画名牌（钟摆式左右晃动，底部不动）
+  const w = enemyWobble(v, px, py);
+  const footY = py + 35.5;
+  ctx.save();
+  ctx.translate(cx, footY); ctx.rotate(w.angle); ctx.translate(-cx, -footY);
   // 名牌：显示怪物全称（按词义分两/三行，逐行缩放以适配格子宽度）
   const lines = foeNameLines(e.name);
   const plateH = lines.length > 2 ? 30 : (lines.length > 1 ? 27 : 17);
@@ -3283,6 +3381,7 @@ function drawEnemy(v, px, py) {
       drawText(l, cx, cy + (i - (lines.length - 1) / 2) * lh + 0.5);
     });
   }
+  ctx.restore();
 }
 // 主角（木偶·桑多涅）4 向像素素材：无外圈；换层时闪烁 4 下提示当前位置
 function drawHeroTile(x, y) {
@@ -3548,7 +3647,7 @@ function render() {
   if (ab) ab.classList.toggle('on', !!P.battleAnim);
   syncBgm();
 }
-// 棋盘动效：仅两类需要按帧重绘——① 换层后主角闪烁 4 下（1.2 秒内约 45ms 一帧）；② 弱附着闪烁。其余时候画面静止
+// 棋盘动效：需要按帧重绘——① 换层后主角闪烁 4 下；② 弱附着闪烁；③ 怪物图标晃动（史莱姆大小晃动 / 其余钟摆摆动）
 let __stageFxLast = 0;
 function __stageFxTick(ts) {
   requestAnimationFrame(__stageFxTick);
@@ -3560,10 +3659,13 @@ function __stageFxTick(ts) {
   if (!map) return;
   syncHeroFxFloor();
   const active = heroFxActive(performance.now());
-  if (ts - __stageFxLast < (active ? 45 : 80)) return;
+  let hasEnemy = false;
+  for (let i = 0; i < map.length; i++) { const v = map[i]; if (v && P.en[v]) { hasEnemy = true; break; } } // 有怪物时持续重绘以驱动晃动
+  const minGap = active ? 45 : (hasEnemy ? WOBBLE_FRAME_MS : 80);
+  if (ts - __stageFxLast < minGap) return;
   __stageFxLast = ts;
   const weakBlink = !!(P.attach && P.attach.el && P.attach.layers <= 1); // 弱附着：每 2 秒闪烁一次
-  if (active || weakBlink) { __heroFx.wasActive = true; drawBoardScene(); }
+  if (active || weakBlink || hasEnemy) { __heroFx.wasActive = true; drawBoardScene(); }
   else if (__heroFx.wasActive) { __heroFx.wasActive = false; drawBoardScene(); }
 }
 
@@ -3752,6 +3854,9 @@ window.__mota = {
   foeRingColor: foeRingColor, STAGE_BOSS_IDS: STAGE_BOSS_IDS, FOE_RING_COLORS: FOE_RING_COLORS,
   HERO_FX_MS: HERO_FX_MS, HERO_BLINK_COUNT: HERO_BLINK_COUNT, HERO_BLINK_PERIOD: HERO_BLINK_PERIOD, HERO_BLINK_DIM: HERO_BLINK_DIM,
   heroBlinkAlpha: heroBlinkAlpha, heroFxActive: heroFxActive, get heroFx() { return __heroFx; },
+  WOBBLE_FRAME_MS: WOBBLE_FRAME_MS, SLIME_IDS: SLIME_IDS, SLIME_SCALE_AMP: SLIME_SCALE_AMP, PENDULUM_ANGLE_AMP: PENDULUM_ANGLE_AMP,
+  BOSS_ICON_SIZE: BOSS_ICON_SIZE, BOSS_ICON_TOP: BOSS_ICON_TOP, wobbleKindOf: wobbleKindOf,
+  enemyWobble: enemyWobble, enemyWobbleAt: enemyWobbleAt, resetEnemyWobble: resetEnemyWobble, get enemyWobbleState() { return __enemyWobble; },
   HERO_DIR_IMG: HERO_DIR_IMG, KEY_STYLE: KEY_STYLE, drawKeyIcon: drawKeyIcon, drawHeroTile: drawHeroTile,
   drawBoardScene: drawBoardScene,
   elemOf: elemOf, elemInfo: elemInfo, reactionOf: reactionOf, ELEM_OF: ELEM_OF, ELEM_INFO: ELEM_INFO, LATE_SCALE: LATE_SCALE,
